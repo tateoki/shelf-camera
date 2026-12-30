@@ -197,6 +197,11 @@
   body.cover #checks span { font-size: 12px; padding: 5px 10px; }
   body.cover #guide { position: fixed; top: calc(var(--bar, 64px) + 92px); left: 8px; right: 100px; font-size: 13px; }
   body.cover #covTip { display: block; } body.cover .hline { display: none; }
+#keyFix{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.75);display:none;align-items:center;justify-content:center;padding:20px}
+#keyFix>div{background:#1c1c1e;color:#fff;border-radius:14px;padding:18px;width:100%;max-width:340px;display:flex;flex-direction:column;gap:10px}
+#keyFix input{font-size:18px;padding:10px;border-radius:8px;border:1px solid #555;background:#000;color:#fff}
+#keyFix .row{display:flex;gap:8px;justify-content:flex-end}
+#keyReset{color:var(--sub);font-size:13px;text-decoration:underline;background:none;border:none;padding:4px;margin-top:4px}
 </style>
 </head>
 <body>
@@ -222,11 +227,17 @@
   </div>
   <button id="btnStart">カメラを開始</button>
   <button id="btnBc" style="display:none;background:#ffd60a">バーコードだけ読む（撮影した書籍リスト）</button>
+  <button id="keyReset" style="display:none">合言葉を入れ直す</button>
   <div id="permNow"></div>
   <p id="startErr" style="color:#ff9ea1"></p>
   <p id="startLeft" style="display:none;color:#000;background:#ffd60a;padding:10px 14px;border-radius:10px;font-weight:700"></p>
 </div>
 
+<div id="keyFix"><div>
+  <b id="keyFixMsg">合言葉を入れ直してください</b>
+  <input id="keyFixIn" type="password" autocomplete="off" placeholder="合言葉">
+  <div class="row"><button id="keyFixNo" style="background:#444">やめる</button><button id="keyFixOk">これにする</button></div>
+</div></div>
 <div id="cam">
   <video id="video" playsinline muted autoplay></video>
   <div id="frame"><div class="hline" id="hTop"><span>本の上辺</span></div><div class="hline" id="hBot"><span>本の下辺</span></div></div>
@@ -317,7 +328,7 @@ let shelf = P.get('shelf') || '';
 const KID = { root: '', list: [], sel: null, left: null, loading: false, err: '', t0: 0, tries: 0 };   // 施設：いちばん上の棚の名前・配下の棚・選んだ棚
 if (ADMIN) {
   $('shelfBox').style.display = 'flex';
-  if (KEY) { $('keyIn').style.display = 'none'; $('keyLbl').style.display = 'none'; }
+  if (KEY) { $('keyIn').style.display = 'none'; $('keyLbl').style.display = 'none'; $('keyReset').style.display = 'inline-block'; }
   if (QA) {   // 管理者用の QR：本棚は QR のカテゴリから選ぶ（棚の名前の欄・お名前の欄は出さない）
     $('shelfIn').style.display = 'none'; document.querySelector('label[for="shelfIn"]').style.display = 'none';
     if (KEY) $('shelfBox').style.display = 'none';
@@ -429,6 +440,30 @@ function shelfLabel() {
 
 const S = { ending: null, beta: null, gamma: null, rot: null, tiltOk: false, sharp: 0, move: 0, light: 0, prev: null, okSince: 0, sent: 0, queue: [], busy: false, shot: null, orientWarn: false };
 
+// 2026-12-31 合言葉の入れ直し：最初の画面の［合言葉を入れ直す］、または受け口が「合言葉が違います」と返したとき（撮影中でも）に小窓で入れ直す。
+//   送り待ちの写真・ISBN は、入れ直した合言葉で送り直す（撮った写真は消さない）
+const KEYFIX = { then: [] };
+function keySet(k) { KEY = String(k || '').trim(); try { if (KEY) localStorage.setItem('sc_key', KEY); else localStorage.removeItem('sc_key'); } catch (e) {} }
+function keyAsk(msg, then) {
+  if (then) KEYFIX.then.push(then);
+  if ($('keyFix').style.display === 'flex') return;
+  $('keyFixMsg').textContent = msg || '合言葉を入れ直してください';
+  $('keyFixIn').value = '';
+  $('keyFix').style.display = 'flex';
+  setTimeout(() => $('keyFixIn').focus(), 50);
+}
+const isBadKey = m => /合言葉が違います/.test(String(m || ''));
+$('keyFixOk').onclick = () => {
+  const k = $('keyFixIn').value.trim(); if (!k) { $('keyFixIn').focus(); return; }
+  keySet(k); $('keyFix').style.display = 'none';
+  $('keyIn').style.display = 'none'; $('keyLbl').style.display = 'none'; if (ADMIN) $('keyReset').style.display = 'inline-block';
+  const L = KEYFIX.then.splice(0); L.forEach(f => { try { f(); } catch (e) {} });
+  if (typeof BC !== 'undefined' && BC.on) bcMsg('合言葉を入れ直しました。続けてバーコードを読んでください', 'ok');
+  toast('合言葉を入れ直しました', 2000);
+};
+$('keyFixNo').onclick = () => { $('keyFix').style.display = 'none'; KEYFIX.then.length = 0; };
+$('keyFixIn').addEventListener('keydown', e => { if (e.key === 'Enter') $('keyFixOk').onclick(); });
+$('keyReset').onclick = () => keyAsk('新しい合言葉を入れてください（このスマホが覚えます）');
 function toast(msg, ms = 2600) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', ms); }
 
 // ---------------- 開始（iPhone は、角度のセンサーの許可をボタンを押したときに求める決まり） ----------------
@@ -1131,7 +1166,7 @@ async function haveLoad(force) {
     const text = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
     haveParse(text); HAVE.at = j.at; HAVE.got = Date.now();
     try { await haveKv('list', { text, at: j.at, got: HAVE.got }); } catch (e) {}
-  } catch (e) { HAVE.err = e.message; }
+  } catch (e) { HAVE.err = e.message; if (isBadKey(e.message)) setTimeout(() => keyAsk('合言葉が違います。入れ直してください', () => haveLoad(true)), 0); }
   finally { HAVE.loading = false; haveUi(); }
 }
 $('haveInfo').onclick = () => haveLoad(true);   // 押すと今すぐ新しくする
@@ -1348,7 +1383,7 @@ async function pump() {
   S.busy = true;
   const s = S.queue[0];
   try {
-    const meta = Object.assign({}, s.meta, { key: s.key || '' });
+    const meta = Object.assign({}, s.meta, { key: s.key ? (KEY || s.key) : '' });   // 管理者の写真は、今の合言葉で送る（入れ直したら、その合言葉で）
     const body = JSON.stringify({ meta, image: s.blob ? await b64(s.blob) : '' });   // ISBN の記録は写真なし
     // text/plain にすると、ブラウザの事前確認（CORS の preflight）なしで GAS に送れる
     const res = await fetch(s.gas || GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body });
@@ -1358,6 +1393,9 @@ async function pump() {
     await dbDel(s.name);   // 送り終わったら保存領域から消す
     if (s.blob) S.sent++; else S.isbnSent = (S.isbnSent || 0) + 1;
   } catch (e) {
+    if (isBadKey(e.message)) {   // 合言葉が違う：送り直さずに、入れ直してもらう（写真はスマホに残す）
+      S.busy = false; updSent(); keyAsk('合言葉が違います。入れ直してください（撮った写真はスマホに残っていて、入れ直すと送ります）', pump); return;
+    }
     if (e.stop) {   // 1日の上限・止められた端末：送り直さずに止める（写真はスマホに残り、次に開いたときに送る）
       toast(e.blocked ? e.message : e.message + '。撮った写真はスマホに残し、明日以降にこのページを開いたときに送ります', 6000);
       S.busy = false; updSent(); return;
@@ -1440,7 +1478,7 @@ async function bcPump() {
       } catch (e) { bcUi(); setTimeout(bcPump, 4000); return; }   // 届かなかった：少し待って送り直す（順番は変えない）
       if (!j.ok) {
         if (o.op === 'undo') { BC.q.shift(); bcSave(); bcMsg('取り消せませんでした<small>' + esc(j.error || '') + '</small>', 'ng'); continue; }
-        if (/合言葉/.test(j.error || '')) { bcMsg(esc(j.error), 'ng'); bcUi(); return; }   // 合言葉が違う：送り続けない
+        if (/合言葉/.test(j.error || '')) { bcMsg(esc(j.error), 'ng'); bcUi(); keyAsk('合言葉が違います。入れ直してください（読んだ ISBN はスマホに残っていて、入れ直すと送ります）', bcPump); return; }   // 合言葉が違う：送り続けない
         bcUi(); setTimeout(bcPump, 6000); return;
       }
       BC.q.shift();
