@@ -144,6 +144,20 @@
   body.land #camTools { flex-direction: row; gap: 4px; top: calc(100% + 8px); }
   body.land #camTools button { width: 34px; font-size: 11px; padding: 7px 0; }
   body.land.isbn #sideL { top: 60px !important; }
+  /* 2026-12-31 しげお決定：［バーコードだけ読む］（管理者のリンクだけ）。撮影の部品は隠し、読む枠と大きな表示・ボタンだけ */
+  body.bconly #topBar, body.bconly #modeCol, body.bconly #sideL, body.bconly #sideR, body.bconly #isbnBtns, body.bconly #level, body.bconly #afBox, body.bconly #covTip, body.bconly #btnNoCover, body.bconly #frame { display: none !important; }
+  #bcPanel { display: none; position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 10px 12px calc(env(safe-area-inset-bottom) + 12px); background: rgba(0, 0, 0, .78); }
+  body.bconly #bcPanel { display: block; }
+  #bcTop { display: none; position: absolute; left: 0; right: 0; top: 0; z-index: 4; padding: calc(env(safe-area-inset-top) + 8px) 12px 6px; font-size: 15px; font-weight: 700; text-shadow: 0 0 4px rgba(0, 0, 0, .8); }
+  body.bconly #bcTop { display: flex; align-items: center; gap: 8px; }
+  #bcTop #bcCount { flex: 1; } #bcTop button { padding: 8px 14px; font-size: 14px; }
+  #bcMsg { min-height: 52px; font-size: 22px; font-weight: 800; line-height: 1.3; margin-bottom: 8px; }
+  #bcMsg.ok { color: var(--ok); } #bcMsg.ng { color: #ff9ea1; } #bcMsg small { display: block; font-size: 14px; font-weight: 700; color: #ddd; }
+  #bcBtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  #bcBtns button { padding: 14px 8px; font-size: 16px; font-weight: 700; border-radius: 12px; }
+  #bcNone { background: #ffd60a !important; } #bcAgain:disabled { opacity: .3; }
+  #bcList { font-size: 14px; line-height: 1.6; max-height: 22vh; overflow-y: auto; }
+  #bcList .x { text-decoration: line-through; color: #888; } #bcList .w { color: #ffd60a; }
   #isbnBox { position: absolute; display: none; border: 3px solid #ffd60a; border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .58); pointer-events: none; transition: border-color .15s; }
   #isbnBox.ok { border-color: var(--ok); } #isbnBox.ng { border-color: var(--ng); }
   #isbnBox span { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); text-align: center; font-size: 13px; font-weight: 700; line-height: 1.4; color: #000; background: #ffd60a; padding: 3px 8px; border-radius: 4px; }
@@ -207,6 +221,7 @@
     <input id="shelfIn" placeholder="例：kernel-hongo__kernel本郷">
   </div>
   <button id="btnStart">カメラを開始</button>
+  <button id="btnBc" style="display:none;background:#ffd60a">バーコードだけ読む（撮影した書籍リスト）</button>
   <div id="permNow"></div>
   <p id="startErr" style="color:#ff9ea1"></p>
   <p id="startLeft" style="display:none;color:#000;background:#ffd60a;padding:10px 14px;border-radius:10px;font-weight:700"></p>
@@ -216,6 +231,10 @@
   <video id="video" playsinline muted autoplay></video>
   <div id="frame"><div class="hline" id="hTop"><span>本の上辺</span></div><div class="hline" id="hBot"><span>本の下辺</span></div></div>
   <div id="isbnBox"><span>本の裏のバーコード（２つある場合は上段の「978」で始まる方）を読み込んでください</span></div>
+  <div id="bcTop"><div id="bcCount"></div><button id="bcEnd">終わる</button></div>
+  <div id="bcPanel"><div id="bcMsg">背表紙を撮った順に、バーコードを枠に入れてください</div>
+    <div id="bcBtns"><button id="bcNone">なし（バーコードがない本）</button><button id="bcAgain" disabled>同じ本をもう1冊</button><button id="bcType">数字を入力する</button><button id="bcUndo">直前を取り消す</button></div>
+    <div id="bcList"></div></div>
   <div id="isbnBtns"><button id="btnIsbnType">ISBNを文字入力する</button><button id="btnNoIsbn">ISBNが読めない場合はこちらをタップしてください</button></div>
   <div id="topBar"><div id="shelfWrap" style="flex:1;min-width:0;align-self:flex-start"><div id="shelfName"></div><div id="shelfIsbn"></div></div><div id="topBtns"><button id="btnEnd">撮影を終わる</button><button id="btnKid">棚を変える</button></div></div>
   <div id="modeCol"><div id="flowBtns"><button id="btnFlowUser" title="利用者モード">利用者</button><button id="btnFlowAdmin" title="管理者モード">管理者</button></div><div id="seqBtns"><button id="btnSeqSeq">ISBN連続</button><button id="btnSeqBook">書籍ごと</button></div><div id="modeBtns"><button id="btnModeIsbn">ISBN</button><button id="btnModeSpine" class="on">背表紙</button><button id="btnModeCover">表紙</button></div></div>
@@ -604,7 +623,7 @@ function layout() {
   //   枠の上に案内（2行）、枠の下にボタン2つ（btnH）
   //   位置は画面の大きさだけで決める（モード・上のボタンの数で動かさない）
   const bw = LAND ? W * 0.56 : W * 0.92, bh = LAND ? Math.min(bw * 0.3, H * 0.3) : Math.min(bw * 0.42, H * 0.2), btnH = 96;
-  const bAdm = ADMIN && !LAND, bw2 = bAdm ? W - 112 : bw;   // 管理者のページ（縦持ち）：右の列に重ならないよう左に寄せて細く
+  const bAdm = ADMIN && !LAND && !document.body.classList.contains('bconly'), bw2 = bAdm ? W - 112 : bw;   // ［バーコードだけ読む］は右の列がないので真ん中に   // 管理者のページ（縦持ち）：右の列に重ならないよう左に寄せて細く
   BOX = { x: bAdm ? 12 : (W - bw) / 2, y: LAND ? Math.max(96, (H - bh - btnH) / 2) : Math.max(215, H * 0.3), w: bw2, h: bh };
   Object.assign($('isbnBox').style, { left: BOX.x + 'px', top: BOX.y + 'px', width: BOX.w + 'px', height: BOX.h + 'px' });
   Object.assign($('isbnBtns').style, { left: BOX.x + 'px', top: (BOX.y + BOX.h + 10) + 'px', width: BOX.w + 'px' });
@@ -1013,6 +1032,7 @@ async function isbnDecode() {
 function boxFlash(cls) { const b = $('isbnBox'); b.classList.remove('ok', 'ng'); void b.offsetWidth; b.classList.add(cls); clearTimeout(boxFlash.t); boxFlash.t = setTimeout(() => b.classList.remove('ok', 'ng'), 700); }
 function isbnMsg(m, cls) { const el = $('isbnMsg'); el.textContent = m; el.className = cls || ''; }
 function onBarcode(raw) {
+  if (BC.on) { bcBarcode(raw); return; }   // ［バーコードだけ読む］
   const now = Date.now(), prev = IS.seen[raw] || 0; IS.seen[raw] = now;
   if (now - prev < 1500) return;   // 枠の中に同じバーコードが映り続けている：1回と数える（一度外して、また入れたら次の読み取り）
   const isbn = isbn13(raw);
@@ -1363,8 +1383,111 @@ async function camResume() {
     document.addEventListener('click', () => setTimeout(camResume, 50), { once: true });
   } finally { camResuming = false; }
 }
+// ---------------- 2026-12-31 しげお決定：［バーコードだけ読む］（管理者のリンクで開いたときだけ。施設の QR・管理者の撮影 QR では出さない） ----------------
+//   背表紙を撮った順に ISBN を読む。バーコードがない本は［なし］。どの背表紙にも「ISBN か なし」が1つずつ並ぶので、選書アプリは順番で組にできる
+//   同じ日に読んだ ISBN は読み込まない（2冊目は［同じ本をもう1冊］）。読んだ記録は受け口（v2.12）が「撮影書籍リスト」の今日のタブに1行ずつ書く
+//   送る前はスマホに置いておき（閉じても残る）、届いたら消す。届いた順＝読んだ順
+const BC = { on: false, list: [], q: [], dup: '', sending: false, key: '' };
+const bcDay = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function bcLoad() {
+  BC.key = 'sc_bc_' + bcDay();
+  try { BC.list = JSON.parse(localStorage.getItem(BC.key) || '[]'); } catch (e) { BC.list = []; }
+  try { BC.q = JSON.parse(localStorage.getItem('sc_bc_q') || '[]'); } catch (e) { BC.q = []; }
+}
+function bcSave() { try { localStorage.setItem(BC.key, JSON.stringify(BC.list.slice(-2000))); localStorage.setItem('sc_bc_q', JSON.stringify(BC.q)); } catch (e) {} }
+function bcUi() {
+  const live = BC.list.filter(x => !x.x);
+  $('bcCount').textContent = `撮影した書籍リスト：今日 ${live.length} 冊` + (BC.q.length ? `（送っています：${BC.q.length}）` : '');
+  let n = 0; const num = BC.list.map(x => x.x ? 0 : ++n);
+  $('bcList').innerHTML = BC.list.map((x, i) => ({ x, i })).slice(-8).reverse().map(({ x, i }) =>
+    `<div class="${x.x ? 'x' : x.v === 'なし' ? 'w' : ''}">${x.x ? '取り消し' : num[i] + '.'} ${x.v === 'なし' ? 'なし' : x.v}${x.t ? '　' + esc(x.t) : ''}${x.sent ? '' : x.x ? '' : '（送る前）'}</div>`).join('');
+  $('bcAgain').disabled = !BC.dup;
+}
+function bcMsg(h, cls) { const m = $('bcMsg'); m.innerHTML = h; m.className = cls || ''; }
+function bcAdd(v, how) {
+  const at = new Date(), id = 'pb_' + stamp(at) + '_' + Math.random().toString(36).slice(2, 6);
+  const e = { id, v, how, at: +at, sent: false };
+  BC.list.push(e); BC.q.push({ op: 'add', id, isbn: v, at: +at }); BC.dup = ''; bcSave();
+  beep(true); boxFlash('ok');
+  const n = BC.list.filter(x => !x.x).length;
+  bcMsg(v === 'なし' ? `${n} 冊目：なし<small>バーコードがない本として記録しました</small>` : `✓ 読めました（${n} 冊目）<small>${v}</small>`, 'ok');
+  bcUi(); bcPump();
+}
+function bcBarcode(raw) {
+  const now = Date.now(), prev = IS.seen[raw] || 0; IS.seen[raw] = now;
+  if (now - prev < 1500) return;   // 枠の中に映り続けている：1回と数える
+  const isbn = isbn13(raw);
+  if (!isbn) { beep(false); boxFlash('ng'); bcMsg('本の ISBN ではありません<small>978・979 で始まる方のバーコードを読んでください</small>', 'ng'); return; }
+  const k = BC.list.findIndex(x => !x.x && x.v === isbn);
+  if (k >= 0) {
+    beep(false); boxFlash('ng'); BC.dup = isbn;
+    const n = BC.list.slice(0, k + 1).filter(x => !x.x).length;
+    bcMsg(`読み込み済みです（${n} 冊目）<small>${isbn}　同じ本がもう1冊あるなら［同じ本をもう1冊］</small>`, 'ng'); bcUi(); return;
+  }
+  bcAdd(isbn, 'read');
+}
+async function bcPump() {
+  if (BC.sending || !BC.q.length) { bcUi(); return; }
+  BC.sending = true;
+  try {
+    while (BC.q.length) {
+      const o = BC.q[0];
+      let j;
+      try {
+        const r = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ meta: { type: 'pb_isbn', key: KEY, dev: DEV, op: o.op, id: o.id, isbn: o.isbn || '', day: o.day || '', at: o.at || 0 } }) });
+        j = await r.json();
+      } catch (e) { bcUi(); setTimeout(bcPump, 4000); return; }   // 届かなかった：少し待って送り直す（順番は変えない）
+      if (!j.ok) {
+        if (o.op === 'undo') { BC.q.shift(); bcSave(); bcMsg('取り消せませんでした<small>' + esc(j.error || '') + '</small>', 'ng'); continue; }
+        if (/合言葉/.test(j.error || '')) { bcMsg(esc(j.error), 'ng'); bcUi(); return; }   // 合言葉が違う：送り続けない
+        bcUi(); setTimeout(bcPump, 6000); return;
+      }
+      BC.q.shift();
+      const e = BC.list.find(x => x.id === o.id);
+      if (e && o.op === 'add') { e.sent = true; e.day = j.day || ''; if (j.title) e.t = j.title; const m = $('bcMsg'); if (j.title && m.className === 'ok' && m.textContent.indexOf(e.v) >= 0) m.innerHTML = m.innerHTML.replace('</small>', '　' + esc(j.title) + '</small>'); }
+      bcSave(); bcUi();
+    }
+  } finally { BC.sending = false; }
+}
+$('bcNone').onclick = () => { beepInit(); bcAdd('なし', 'none'); };
+$('bcAgain').onclick = () => { if (BC.dup) bcAdd(BC.dup, 'again'); };
+$('bcType').onclick = () => {
+  const t = prompt('ISBN（10桁か13桁の数字）を入れてください'); if (t === null) return;
+  const isbn = isbn13(t);
+  if (!isbn) { bcMsg('ISBN になっていません<small>数字を確かめて、もう一度入れてください</small>', 'ng'); return; }
+  if (BC.list.some(x => !x.x && x.v === isbn) && !confirm('今日もう読んだ ISBN です。同じ本をもう1冊として足しますか？')) return;
+  bcAdd(isbn, 'type');
+};
+$('bcUndo').onclick = () => {
+  const e = [...BC.list].reverse().find(x => !x.x); if (!e) return;
+  if (!confirm(`直前の「${e.v}」を取り消しますか？`)) return;
+  e.x = true;
+  const qi = BC.q.findIndex(o => o.op === 'add' && o.id === e.id);
+  if (qi >= 0) BC.q.splice(qi, 1);   // まだ送っていない：送らない
+  else BC.q.push({ op: 'undo', id: e.id, day: e.day || '' });
+  BC.dup = ''; bcSave(); bcMsg(`取り消しました<small>${e.v}</small>`, ''); bcUi(); bcPump();
+};
+$('bcEnd').onclick = () => {
+  if (BC.q.length && !confirm(`まだ送っていない記録が ${BC.q.length} 件あります。電波のある所で開き直すと続きを送ります。終わりますか？`)) return;
+  camStop(); location.reload();
+};
+if (ADMIN && !CODE) $('btnBc').style.display = 'inline-block';
+$('btnBc').onclick = async () => {
+  $('startErr').textContent = '';
+  if (!GAS_URL) { $('startErr').textContent = '送り先（GAS の URL）が設定されていません'; return; }
+  if (!KEY) { KEY = $('keyIn').value.trim(); if (!KEY) { $('startErr').textContent = '合言葉を入れてください'; return; } try { localStorage.setItem('sc_key', KEY); } catch (e) {} }
+  beepInit();
+  try { permNow('いま「カメラ」へのアクセスを聞いています。\n理由：本の裏のバーコード（ISBN）を読むためです。「許可」を押してください'); await camOpen(); permNow(''); }
+  catch (e) { permNow(''); $('startErr').textContent = 'カメラを使えませんでした（' + e.name + '）'; return; }
+  bcLoad(); BC.on = true;
+  document.body.classList.add('bconly');
+  $('start').style.display = 'none'; $('cam').style.display = 'block';
+  FLOW = 'admin'; setMode('isbn'); layout(); bcUi(); bcPump();
+  requestAnimationFrame(loop);
+};
 resumeUnsent();
-addEventListener('beforeunload', e => { if (S.queue.length) { e.preventDefault(); e.returnValue = ''; } });
+addEventListener('beforeunload', e => { if (S.queue.length || (BC.on && BC.q.length)) { e.preventDefault(); e.returnValue = ''; } });
 </script>
 </body>
 </html>
