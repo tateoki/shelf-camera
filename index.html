@@ -1510,7 +1510,7 @@ $('bcEnd').onclick = () => {
   if (BC.q.length && !confirm(`まだ送っていない記録が ${BC.q.length} 件あります。電波のある所で開き直すと続きを送ります。終わりますか？`)) return;
   camStop(); location.reload();
 };
-if (ADMIN && !CODE) $('btnBc').style.display = 'inline-block';
+if (ADMIN) $('btnBc').style.display = 'inline-block';   // 管理者（合言葉のリンク・管理者用の QR）で開いたとき
 $('btnBc').onclick = async () => {
   $('startErr').textContent = '';
   if (!GAS_URL) { $('startErr').textContent = '送り先（GAS の URL）が設定されていません'; return; }
