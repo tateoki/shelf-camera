@@ -245,7 +245,7 @@
   <div id="isbnBox"><span id="isbnTip">本の裏のバーコード（２つある場合は上段の「978」で始まる方）を読み込んでください</span></div>
   <div id="bcTop"><div id="bcCount"></div><button id="bcEnd">終わる</button></div>
   <div id="bcPanel"><div id="bcMsg">背表紙を撮った順に、バーコードか「ISBN4-…」の文字を枠に入れてください</div>
-    <div id="bcBtns"><button id="bcNone">なし（バーコードがない本）</button><button id="bcAgain" disabled>同じ本をもう1冊</button><button id="bcType">数字を入力する</button><button id="bcUndo">直前を取り消す</button></div>
+    <div id="bcBtns"><button id="bcNone">なし（バーコードがない本）</button><button id="bcAgain" disabled>同じ本をもう1冊</button><button id="bcType">数字を入力する</button><button id="bcUndo">直前を取り消す</button><button id="bcClear">表示を全部消す</button></div>
     <div id="bcList"></div></div>
   <div id="isbnBtns"><button id="btnIsbnType">ISBNを文字入力する</button><button id="btnNoIsbn">ISBNが読めない場合はこちらをタップしてください</button></div>
   <div id="topBar"><div id="shelfWrap" style="flex:1;min-width:0;align-self:flex-start"><div id="shelfName"></div><div id="shelfIsbn"></div></div><div id="topBtns"><button id="btnEnd">撮影を終わる</button><button id="btnKid">棚を変える</button></div></div>
@@ -987,7 +987,7 @@ function setMode(m) {
   $('btnModeSpine').classList.toggle('on', m === 'spine'); $('btnModeIsbn').classList.toggle('on', m === 'isbn'); $('btnModeCover').classList.toggle('on', m === 'cover');
   $('btnNoCover').style.display = m === 'cover' && LOOP() ? 'block' : 'none';
   layout();
-  if (m === 'isbn') { beepInit(); isbnInit(); isbnUi(); }
+  if (m === 'isbn') { beepInit(); isbnInit(); isbnUi(); txInit(); }
   else S.prev = null;
   shelfIsbnUi();
 }
@@ -1047,7 +1047,7 @@ async function isbnInit() {
   } catch (e) { isbnMsg(e.message + '。［数字を入れる］を使ってください', 'ng'); }
 }
 function isbnTick(t) {
-  if (BC.on) txTick();   // ［バーコードだけ読む］：印刷の「ISBN4-…」の文字も読む
+  txTick();   // 印刷の「ISBN4-…」の文字も読む（2027-01-01 しげお決定：利用者・管理者・［バーコードだけ読む］の全部で）
   if (IS.hold || IS.busy || t - IS.lastT < 120 || !BOX || (!IS.det && !IS.zx)) return;
   IS.lastT = t; IS.busy = true;
   isbnDecode().then(c => { if (c) IS.bcAt = Date.now(); if (isbnStill(c)) onBarcode(c); }).catch(() => {}).finally(() => { IS.busy = false; });
@@ -1093,6 +1093,7 @@ function isbnMsg(m, cls) { const el = $('isbnMsg'); el.textContent = m; el.class
 function onBarcode(raw) {
   if (BC.on) { bcBarcode(raw); return; }   // ［バーコードだけ読む］
   const now = Date.now(), prev = IS.seen[raw] || 0; IS.seen[raw] = now;
+  if (IS.txv && IS.txv === raw && now - prev < TX_AGAIN) return;   // 文字で読んだばかりの本のバーコードが続けて映った
   if (now - prev < 1500) return;   // 枠の中に同じバーコードが映り続けている：1回と数える（一度外して、また入れたら次の読み取り）
   const isbn = isbn13(raw);
   if (!isbn) { beep(false); boxFlash('ng'); isbnMsg('本の ISBN ではありません（978・979 で始まる方のバーコードを読んでください）', 'ng'); return; }
@@ -1492,28 +1493,29 @@ function bcRead(isbn, how, v10) {
   }
   bcAdd(isbn, how, v10);
 }
-// 2026-12-31 しげお決定：印刷の「ISBN4-xx-xxxxxx-x」（10桁。ハイフンあり・なし、最後の X）も文字で読み、13桁にして記録する（［バーコードだけ読む］だけ）
+// 2026-12-31 しげお決定：印刷の「ISBN4-xx-xxxxxx-x」（10桁。ハイフンあり・なし、最後の X）も文字で読み、13桁にして記録する
+//   2027-01-01 しげお決定：利用者・管理者の ISBN の画面でも読む。柄のある背景・白いふちの黒い文字・白抜きの文字も読めるように、文字だけを抜き出してから読む（txClean）
 //   ・文字の読み取りはスマホの中だけで動く無料の部品（ocr/ の tesseract.js。写真はどこにも送らない・料金なし）
 //   ・「ISBN」の後ろの10桁だけを見る。最後の桁の計算が合わないものは使わない
 //   ・バーコードと同じく、約0.5秒止まって、続けて同じ番号が読めたときだけ記録する。違う ISBN が2つ見えるときは記録しない
 //   ・バーコードが見えている間は文字を読まない（バーコードの方が確か）
-const TX = { w: null, st: '', busy: false, still: null, bad: 0, cv: null }, TX_AGAIN = 5000, TX_GAP = 2000;
+const TX = { w: null, st: '', busy: false, still: null, bad: 0, no: 0, cv: null, k: 0, hit: -1, hitAt: 0, psm: '' }, TX_AGAIN = 5000, TX_GAP = 2000;
 function txTip(m) { const el = $('isbnTip'); if (el.textContent !== m) el.textContent = m; }
-const TX_TIP = 'バーコード（「978」で始まる方）か、「ISBN4-…」の文字を枠に入れてください';
+const TX_TIP = 'バーコード（「978」で始まる方）か、「ISBN4-…」の文字を枠に入れてください', TX_TIP0 = $('isbnTip').textContent;
+const txTips = () => BC.on || TX.st === 'ok' ? TX_TIP : TX_TIP0;
 async function txInit() {
   if (TX.st === 'load' || TX.w) return;
-  TX.st = 'load'; txTip('バーコードを枠に入れてください（「ISBN4-…」の文字の読み取りは準備中です）');
+  TX.st = 'load'; if (BC.on) txTip('バーコードを枠に入れてください（「ISBN4-…」の文字の読み取りは準備中です）');
   try {
     if (!window.Tesseract) await new Promise((ok, ng) => { const el = document.createElement('script'); el.src = 'ocr/tesseract.min.js?v=7.0.0'; el.onload = ok; el.onerror = () => ng(new Error('load')); document.head.appendChild(el); });
     const u = f => new URL('ocr/' + f, location.href).href;
     const w = await Tesseract.createWorker('eng', 1, { workerPath: u('worker.min.js'), corePath: u('tesseract-core-simd-lstm.wasm.js'), langPath: u('').replace(/\/$/, ''), gzip: true });
-    await w.setParameters({ tessedit_pageseg_mode: '11' });
     TX.w = w; TX.st = 'ok'; txTip(TX_TIP);
-  } catch (e) { TX.st = 'ng'; txTip('バーコードを枠に入れてください（文字は読めない状態です。［数字を入力する］を使ってください）'); setTimeout(txInit, 20000); }
+  } catch (e) { TX.st = 'ng'; txTip(BC.on ? 'バーコードを枠に入れてください（文字は読めない状態です。［数字を入力する］を使ってください）' : TX_TIP0); setTimeout(txInit, 20000); }
 }
 // 1行の文字から ISBN（10桁）を探す：{ isbn: 10桁（なければ空）, seen: 「ISBN」の文字はあった }
 function txPick(line) {
-  const s = String(line || '').toUpperCase().replace(/[‐‑‒–—−ー~_]/g, '-'), re = /[I1L|!][S5$][B8][NM](?:[- ]?1[0O] ?[:;])?[^0-9A-Z]{0,3}/g, D = { O: '0', Q: '0', D: '0', I: '1', L: '1', '|': '1' };
+  const s = String(line || '').toUpperCase().replace(/[‐‑‒–—−ー~_]/g, '-'), re = /[I1L|!][S5$][B8][A-Z\\\/]{0,2}(?:[- ]?1[0O] ?[:;])?[^0-9A-Z]{0,3}/g, D = { O: '0', Q: '0', D: '0', I: '1', L: '1', '|': '1' };
   let m, seen = false;
   while ((m = re.exec(s))) {
     seen = true;
@@ -1521,31 +1523,100 @@ function txPick(line) {
     for (; i < s.length && d.length < 10; i++) {
       const c = D[s[i]] || s[i];
       if (/\d/.test(c) || (c === 'X' && d.length === 9)) { d += c; sep = 0; }
-      else if (/[-. ]/.test(c) && ++sep <= 2) continue;
+      else if (/[-. :;%'"*=<\/,]/.test(c) && ++sep <= 2) continue;   // 「-」が「:」「%」などに読めることがある（最後の桁の計算で確かめる）
       else break;
     }
-    if (d.length < 10 || /\d/.test(s[i] || '') || /^97[89]/.test(d)) continue;   // 11桁以上・978 で始まる13桁は使わない
+    if (d.length < 10 || /\d/.test(s[i] || '') || /^-[\dX](?![\d])/.test(s.slice(i)) || /^97[89]/.test(d)) continue;   // 11桁以上・978 で始まる13桁は使わない
     if (isbn13(d)) return { isbn: d, seen };
   }
-  return { isbn: '', seen };
+  // 「ISBN」の文字が欠けても、「4-xx-xxxxxx-x」の形（区切りが3つ・10桁）で、最後の桁の計算が合えば使う
+  const g = /(?:^|[^0-9])(4)[-:. =<]{1,2}(\d{2,7})[-:. =<]{1,2}(\d{1,6})[-:. =<]{1,2}([\dX])(?![0-9])/.exec(s), t = g && g.slice(1).join('');
+  return t && t.length === 10 && isbn13(t) ? { isbn: t, seen: true } : { isbn: '', seen };
 }
 function txEnd() { if (TX.still) { TX.still = null; if (!IS.still) $('isbnBox').classList.remove('hold'); } }
+// 柄のある背景・ふちのある文字から、文字だけを白い紙に黒で抜き出す（light：明るい文字を読むとき）
+//   1. まわりより暗い（明るい）かたまりを探す 2. すぐ外側がぐるっと明るい（暗い）ものだけを残す＝白いふち・白い紙の上の文字 3. 横に並んだ文字の行だけを、傾きを直して、同じ大きさにそろえて並べる
+function txClean(px, w, h, light) {
+  const n = w * h, L = new Uint8Array(n);
+  for (let i = 0, j = 0; j < n; i += 4, j++) { const v = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8; L[j] = light ? 255 - v : v; }
+  if (!light) {   // 暗い所・光が足りない所でも同じように見えるよう、明るさの幅をそろえる
+    const H = new Uint32Array(256); for (let j = 0; j < n; j++) H[L[j]]++; let a = 0, lo = 0, hi = 255; while (lo < 255 && (a += H[lo]) < n * .02) lo++; a = 0; while (hi > 0 && (a += H[hi]) < n * .02) hi--;
+    if (hi - lo > 20) { const k = 255 / (hi - lo); for (let j = 0; j < n; j++) { const v = (L[j] - lo) * k; L[j] = v < 0 ? 0 : v > 255 ? 255 : v; } }
+  }
+  const W = w + 1, I = new Float64Array(W * (h + 1));
+  for (let y = 0; y < h; y++) { let s = 0; for (let x = 0; x < w; x++) { s += L[y * w + x]; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + s; } }
+  const R = 14, B = new Uint8Array(n);
+  for (let y = 0; y < h; y++) { const y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1); for (let x = 0; x < w; x++) { const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1), m = (I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0]) / ((y1 - y0) * (x1 - x0)); if (L[y * w + x] < m - 12) B[y * w + x] = 1; } }
+  // かたまり（4つの向きのつながり）
+  const lab = new Int32Array(n), st = new Int32Array(n), C = [];
+  for (let p = 0; p < n; p++) {
+    if (!B[p] || lab[p]) continue;
+    const id = C.length + 1; let sp = 0, a = 0, x0 = w, x1 = 0, y0 = h, y1 = 0, sum = 0; st[sp++] = p; lab[p] = id;
+    while (sp) { const q = st[--sp], x = q % w, y = (q - x) / w; a++; sum += L[q]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x && B[q - 1] && !lab[q - 1]) { lab[q - 1] = id; st[sp++] = q - 1; } if (x < w - 1 && B[q + 1] && !lab[q + 1]) { lab[q + 1] = id; st[sp++] = q + 1; }
+      if (y && B[q - w] && !lab[q - w]) { lab[q - w] = id; st[sp++] = q - w; } if (y < h - 1 && B[q + w] && !lab[q + w]) { lab[q + w] = id; st[sp++] = q + w; } }
+    C.push({ id, a, x0, x1, y0, y1, w: x1 - x0 + 1, h: y1 - y0 + 1, m: sum / a, ok: 0 });
+  }
+  const maxH = Math.min(110, h * .45);
+  // ふち：かたまりの外側 2〜3 画素が、文字よりずっと明るいか
+  const halo = c => { let t = 0, g = 0, mn = 0, e = c.h > 30 ? 3 : 2; for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const q = y * w + x; if (lab[q] !== c.id) continue;
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) { const ax = x + dx, ay = y + dy; if (ax < 0 || ay < 0 || ax >= w || ay >= h || lab[ay * w + ax] === c.id) continue; const bx = x + dx * e, by = y + dy * e; if (bx < 0 || by < 0 || bx >= w || by >= h) { t++; continue; } if (lab[by * w + bx] === c.id) continue; t++; const v = Math.max(L[by * w + bx], L[ay * w + ax]); mn += v; if (v > c.m + 34) g++; } } return t ? [g / t, mn / t] : [0, 0]; };
+  const G = C.filter(c => c.h >= 9 && c.h <= maxH && c.w <= c.h * 1.5 && c.a >= c.h * .9 && c.a >= 14);
+  G.forEach(c => { const [f, m] = halo(c); c.ok = f; c.r = m; });
+  const K = G.filter(c => c.ok >= .72).sort((a, b) => a.x0 - b.x0);
+  // 横の並び
+  const par = K.map((_, i) => i), root = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; };
+  for (let i = 0; i < K.length; i++) { const a = K[i]; for (let j = i + 1; j < K.length; j++) { const b = K[j], H = Math.max(a.h, b.h), gap = b.x0 - a.x1; if (gap > H * 1.7) { if (b.x0 - a.x1 > maxH * 1.7) break; continue; } if (gap < -H * .3 || Math.min(a.h, b.h) < H * .66 || Math.abs((a.y0 + a.y1) - (b.y0 + b.y1)) / 2 > H * .3) continue; par[root(j)] = root(i); } }
+  const M = new Map(); K.forEach((c, i) => { const r = root(i); if (!M.has(r)) M.set(r, []); M.get(r).push(c); });
+  const T = [...M.values()].filter(g => g.length >= 9).sort((a, b) => b.length - a.length).slice(0, 5); if (!T.length) return null;
+  const HH = 40, P = 14, out = [];
+  for (const g of T) {
+    const hs = g.map(c => c.h).sort((a, b) => a - b), H = hs[hs.length >> 1], xs = g.map(c => (c.x0 + c.x1) / 2), ys = g.map(c => c.y1), k = g.length, mx = xs.reduce((a, b) => a + b) / k, my = ys.reduce((a, b) => a + b) / k;
+    let sxy = 0, sxx = 0; for (let i = 0; i < k; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; } const sl = sxx ? sxy / sxx : 0;
+    const X0 = Math.min(...g.map(c => c.x0)), X1 = Math.max(...g.map(c => c.x1)), ids = new Set(g.map(c => c.id)), gm = g.reduce((s, c) => s + c.m, 0) / k, gr = g.reduce((s, c) => s + c.r, 0) / k;
+    for (const c of C) {   // 「-」や、行の中の細い字・点
+      if (ids.has(c.id) || c.x1 < X0 - H || c.x0 > X1 + H || c.a < 4 || c.h > H * 1.25 || c.w > H * 1.6) continue; const cy = (c.y0 + c.y1) / 2, base = my + sl * ((c.x0 + c.x1) / 2 - mx);
+      if (cy < base - H * 1.05 || cy > base + H * .1 || c.m > (gm + gr) / 2) continue; if (halo(c)[0] >= .6) ids.add(c.id); }
+    const s = HH / H, ow = Math.min(2200, Math.round((X1 - X0 + 1 + H) * s) + P * 2), oh = HH + P * 2, o = new Uint8Array(ow * oh).fill(255), at = (x, y) => { if (x < 0 || y < 0 || x >= w || y >= h) return 255; const q = y * w + x; let near = ids.has(lab[q]); if (!near) near = (x && ids.has(lab[q - 1])) || (x < w - 1 && ids.has(lab[q + 1])) || (y && ids.has(lab[q - w])) || (y < h - 1 && ids.has(lab[q + w])); if (!near) return 255; const v = (L[q] - gm) / Math.max(20, gr - gm) * 255; return v < 0 ? 0 : v > 255 ? 255 : v; };
+    for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { const fx = X0 - H / 2 + (x - P) / s, fy = my + sl * (fx - mx) - H + 1 + (y - P) / s, ix = Math.floor(fx), iy = Math.floor(fy), ax = fx - ix, ay = fy - iy;
+      o[y * ow + x] = (at(ix, iy) * (1 - ax) + at(ix + 1, iy) * ax) * (1 - ay) + (at(ix, iy + 1) * (1 - ax) + at(ix + 1, iy + 1) * ax) * ay; }
+    out.push({ w: ow, h: oh, d: o, px: X0, py: my });
+  }
+  const w2 = Math.max(...out.map(o => o.w)), h2 = out.reduce((s, o) => s + o.h + 6, 0), d = new Uint8Array(w2 * h2).fill(255); let y = 0;
+  const L2 = [];
+  for (const o of out) { L2.push({ y0: y, y1: y + o.h, px: o.px, py: o.py }); for (let r = 0; r < o.h; r++) d.set(o.d.subarray(r * o.w, (r + 1) * o.w), (y + r) * w2); y += o.h + 6; }
+  return { w: w2, h: h2, d, lines: L2 };
+}
+// 読み方：0 映像のまま・1 暗い文字を抜き出す（白いふちの黒い文字など）・2 明るい文字を抜き出す（白抜きの文字など）。順に試し、読めた読み方があれば、しばらくそれを続ける
+const TX_WAYS = [1, 0, 1, 2];
 async function txTick() {
   const now = Date.now();
-  if (!TX.w || TX.busy || !BOX || now - (IS.bcAt || 0) < 1000 || now - (TX.at || 0) < 150) return;
+  if (!TX.w || TX.busy || IS.hold || IS.mode !== 'isbn' || !BOX || now - (IS.bcAt || 0) < 1000 || now - (TX.at || 0) < 150) return;
   const v = $('video'), r = screenToVideo(BOX);
   r.x = Math.max(0, r.x); r.y = Math.max(0, r.y); r.w = Math.min(r.w, v.videoWidth - r.x); r.h = Math.min(r.h, v.videoHeight - r.y);
   if (r.w < 20 || r.h < 20) return;
   TX.busy = true;
   try {
-    const sc = Math.min(1, 1200 / r.w), w = Math.round(r.w * sc), h = Math.round(r.h * sc), c = TX.cv || (TX.cv = document.createElement('canvas'));
-    c.width = w; c.height = h; c.getContext('2d').drawImage(v, r.x, r.y, r.w, r.h, 0, 0, w, h);
-    const d = (await TX.w.recognize(c, {}, { text: false, blocks: true })).data, hit = new Map(); let seen = false;
-    for (const b of d.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
-      const g = txPick(l.text); seen = seen || g.seen;
-      if (g.isbn) { const q = (l.words.find(x => /[I1L|!][S5$][B8]/i.test(x.text)) || l).bbox; hit.set(g.isbn, { x: q.x0 / w, y: (q.y0 + q.y1) / 2 / w }); }
+    const sc = Math.min(1, 1200 / r.w), w = Math.round(r.w * sc), h = Math.round(r.h * sc), c = TX.cv || (TX.cv = document.createElement('canvas')), x = c.getContext('2d', { willReadFrequently: true });
+    c.width = w; c.height = h; x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, w, h);
+    const way = TX.hit >= 0 && now - TX.hitAt < TX_GAP ? TX.hit : TX_WAYS[TX.k++ % TX_WAYS.length]; let src = c, cl = null;
+    if (way) {
+      cl = txClean(x.getImageData(0, 0, w, h).data, w, h, way === 2);
+      if (cl) { src = TX.cv2 || (TX.cv2 = document.createElement('canvas')); src.width = cl.w; src.height = cl.h; const y = src.getContext('2d'), im = y.createImageData(cl.w, cl.h); for (let i = 0, j = 0; i < cl.d.length; i++, j += 4) { im.data[j] = im.data[j + 1] = im.data[j + 2] = cl.d[i]; im.data[j + 3] = 255; } y.putImageData(im, 0, 0); }
     }
-    if (BC.on && Date.now() - (IS.bcAt || 0) >= 1000) txSeen(hit, seen, now);
+    const hit = new Map(); let seen = false;
+    if (!way || cl) {
+      const psm = way ? '6' : '11'; if (TX.psm !== psm) { await TX.w.setParameters({ tessedit_pageseg_mode: psm }); TX.psm = psm; }
+      const d = (await TX.w.recognize(src, {}, { text: false, blocks: true })).data;
+      for (const b of d.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
+        const g = txPick(l.text); seen = seen || g.seen;
+        if (!g.isbn) continue;
+        const m = (l.bbox.y0 + l.bbox.y1) / 2, o = cl && cl.lines.find(o => m >= o.y0 && m <= o.y1), q = (l.words.find(x => /[I1L|!][S5$][B8]/i.test(x.text)) || l).bbox;
+        hit.set(g.isbn, o ? { x: o.px / w, y: o.py / w, way } : { x: q.x0 / w, y: (q.y0 + q.y1) / 2 / w, way });
+      }
+    }
+    if (hit.size) { TX.hit = way; TX.hitAt = Date.now(); }
+    if (IS.mode === 'isbn' && !IS.hold && Date.now() - (IS.bcAt || 0) >= 1000) txSeen(hit, seen, now);
   } catch (e) {} finally { TX.busy = false; TX.at = Date.now(); }
 }
 function txSeen(hit, seen, now) {   // now：写した時刻
@@ -1553,17 +1624,19 @@ function txSeen(hit, seen, now) {   // now：写した時刻
   if (hit.size !== 1) {
     if (s && now - s.last > TX_GAP) txEnd();
     if (hit.size > 1) { txEnd(); txTip('ISBN が2つ見えています。読む方だけを枠に入れてください'); TX.bad = 0; }
-    else if (seen) { if (++TX.bad >= 4) txTip('「ISBN」の文字は見えています。ピントが合う所まで近づけて、止めてください'); }
-    else { TX.bad = 0; txTip(TX_TIP); }
+    else if (seen) { TX.no = 0; if (++TX.bad >= 4) txTip('「ISBN」の文字は見えています。ピントが合う所まで近づけて、止めてください'); }
+    else if (++TX.no >= 6) { TX.bad = 0; TX.no = 0; txTip(txTips()); }
     return;
   }
   const [v10, q] = [...hit][0], isbn = isbn13(v10);
-  TX.bad = 0; txTip(TX_TIP);
+  TX.bad = TX.no = 0; txTip(txTips());
   if (IS.seen[isbn] && now - IS.seen[isbn] < TX_AGAIN) { IS.seen[isbn] = Date.now(); txEnd(); return; }   // もう読んだ本が映り続けている
-  if (!s || s.v !== v10 || now - s.last > TX_GAP || Math.hypot(q.x - s.q.x, q.y - s.q.y) > STILL_MOVE) { TX.still = { v: v10, t0: now, last: now, n: 1, q }; $('isbnBox').classList.add('hold'); return; }
+  if (!s || s.v !== v10 || now - s.last > TX_GAP || (q.way === s.q.way && Math.hypot(q.x - s.q.x, q.y - s.q.y) > STILL_MOVE)) { TX.still = { v: v10, t0: now, last: now, n: 1, q }; $('isbnBox').classList.add('hold'); return; }
   s.last = now; s.n++; s.q = q;
   if (now - s.t0 < STILL_MS || s.n < 2) return;
-  txEnd(); IS.seen[isbn] = Date.now(); bcRead(isbn, 'text', v10);
+  txEnd(); TX.hit = -1;
+  if (BC.on) { IS.seen[isbn] = Date.now(); bcRead(isbn, 'text', v10); return; }
+  IS.txv = ''; IS.seen[isbn] = 0; onBarcode(isbn); IS.txv = isbn;   // 利用者・管理者の ISBN の画面：バーコードで読んだときと同じ流れ
 }
 async function bcPump() {
   if (BC.sending || !BC.q.length) { bcUi(); return; }
@@ -1607,6 +1680,12 @@ $('bcUndo').onclick = () => {
   else BC.q.push({ op: 'undo', id: e.id, day: e.day || '' });
   BC.dup = ''; bcSave(); bcMsg(`取り消しました<small>${e.v}</small>`, ''); bcUi(); bcPump();
 };
+// 2027-01-01 しげお決定：読んだ ISBN の表示を全部消して、1冊目から取り直す。スプレッドシートの行は消さない（送る前の記録も、そのまま送る）
+$('bcClear').onclick = () => {
+  const n = BC.list.filter(x => !x.x).length; if (!BC.list.length) return;
+  if (!confirm(`この画面の ${n} 冊の表示を全部消して、1冊目から読み直しますか？\n\n・同じ ISBN も、また読めるようになります\n・スプレッドシート（撮影書籍リスト）の行は消えません。まだ選書アプリに反映していない分は、選書アプリの一覧にそのまま出ます`)) return;
+  BC.list = []; BC.dup = ''; IS.seen = {}; IS.txv = ''; txEnd(); bcSave(); bcMsg('表示を全部消しました<small>1冊目から読んでください</small>', ''); bcUi(); bcPump();
+};
 $('bcEnd').onclick = () => {
   if (BC.q.length && !confirm(`まだ送っていない記録が ${BC.q.length} 件あります。電波のある所で開き直すと続きを送ります。終わりますか？`)) return;
   camStop(); location.reload();
@@ -1619,7 +1698,7 @@ $('btnBc').onclick = async () => {
   beepInit();
   try { permNow('いま「カメラ」へのアクセスを聞いています。\n理由：本の裏のバーコード（ISBN）を読むためです。「許可」を押してください'); await camOpen(); permNow(''); }
   catch (e) { permNow(''); $('startErr').textContent = 'カメラを使えませんでした（' + e.name + '）'; return; }
-  bcLoad(); BC.on = true;
+  bcLoad(); BC.on = true; if (TX.st === 'ok') txTip(TX_TIP);
   document.body.classList.add('bconly');
   $('start').style.display = 'none'; $('cam').style.display = 'block';
   FLOW = 'admin'; setMode('isbn'); layout(); bcUi(); bcPump(); txInit();
