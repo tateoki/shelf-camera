@@ -1515,7 +1515,7 @@ async function txInit() {
 }
 // 1行の文字から ISBN（10桁）を探す：{ isbn: 10桁（なければ空）, seen: 「ISBN」の文字はあった }
 function txPick(line) {
-  const s = String(line || '').toUpperCase().replace(/[‐‑‒–—−ー~_]/g, '-'), re = /[I1L|!][S5$][B8][A-Z\\\/]{0,2}(?:[- ]?1[0O] ?[:;])?[^0-9A-Z]{0,3}/g, D = { O: '0', Q: '0', D: '0', I: '1', L: '1', '|': '1' };
+  const s = String(line || '').toUpperCase().replace(/[‐‑‒–—−ー~_]/g, '-'), re = /[I1L|!]?[S5$][B8][A-Z\\\/]{0,2}(?:[- ]?1[0O] ?[:;])?[^0-9A-Z]{0,3}/g, D = { O: '0', Q: '0', D: '0', I: '1', L: '1', '|': '1' };
   let m, seen = false;
   while ((m = re.exec(s))) {
     seen = true;
@@ -1526,7 +1526,7 @@ function txPick(line) {
       else if (/[-. :;%'"*=<\/,]/.test(c) && ++sep <= 2) continue;   // 「-」が「:」「%」などに読めることがある（最後の桁の計算で確かめる）
       else break;
     }
-    if (d.length < 10 || /\d/.test(s[i] || '') || /^-[\dX](?![\d])/.test(s.slice(i)) || /^97[89]/.test(d)) continue;   // 11桁以上・978 で始まる13桁は使わない
+    if (d.length < 10 || (d[0] !== '4' && !/^ISBN/.test(m[0])) || /\d/.test(s[i] || '') || /^-[\dX](?![\d])/.test(s.slice(i)) || /^97[89]/.test(d)) continue;   // 11桁以上・978 で始まる13桁は使わない
     if (isbn13(d)) return { isbn: d, seen };
   }
   // 「ISBN」の文字が欠けても、「4-xx-xxxxxx-x」の形（区切りが3つ・10桁）で、最後の桁の計算が合えば使う
@@ -1534,14 +1534,15 @@ function txPick(line) {
   return t && t.length === 10 && isbn13(t) ? { isbn: t, seen: true } : { isbn: '', seen };
 }
 function txEnd() { if (TX.still) { TX.still = null; if (!IS.still) $('isbnBox').classList.remove('hold'); } }
-// 柄のある背景・ふちのある文字から、文字だけを白い紙に黒で抜き出す（light：明るい文字を読むとき）
 //   1. まわりより暗い（明るい）かたまりを探す 2. すぐ外側がぐるっと明るい（暗い）ものだけを残す＝白いふち・白い紙の上の文字 3. 横に並んだ文字の行だけを、傾きを直して、同じ大きさにそろえて並べる
-function txClean(px, w, h, light) {
+// 柄のある背景から、横に並んだ文字の行だけを白い紙に黒で抜き出す（light：明るい文字を探す）
+function txLines(px, w, h, light) {
   const n = w * h, L = new Uint8Array(n);
   for (let i = 0, j = 0; j < n; i += 4, j++) { const v = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8; L[j] = light ? 255 - v : v; }
+  let kk = 1;
   if (!light) {   // 暗い所・光が足りない所でも同じように見えるよう、明るさの幅をそろえる
     const H = new Uint32Array(256); for (let j = 0; j < n; j++) H[L[j]]++; let a = 0, lo = 0, hi = 255; while (lo < 255 && (a += H[lo]) < n * .02) lo++; a = 0; while (hi > 0 && (a += H[hi]) < n * .02) hi--;
-    if (hi - lo > 20) { const k = 255 / (hi - lo); for (let j = 0; j < n; j++) { const v = (L[j] - lo) * k; L[j] = v < 0 ? 0 : v > 255 ? 255 : v; } }
+    if (hi - lo > 20) { const k = kk = 255 / (hi - lo); for (let j = 0; j < n; j++) { const v = (L[j] - lo) * k; L[j] = v < 0 ? 0 : v > 255 ? 255 : v; } }
   }
   const W = w + 1, I = new Float64Array(W * (h + 1));
   for (let y = 0; y < h; y++) { let s = 0; for (let x = 0; x < w; x++) { s += L[y * w + x]; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + s; } }
@@ -1568,27 +1569,43 @@ function txClean(px, w, h, light) {
   const par = K.map((_, i) => i), root = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; };
   for (let i = 0; i < K.length; i++) { const a = K[i]; for (let j = i + 1; j < K.length; j++) { const b = K[j], H = Math.max(a.h, b.h), gap = b.x0 - a.x1; if (gap > H * 1.7) { if (b.x0 - a.x1 > maxH * 1.7) break; continue; } if (gap < -H * .3 || Math.min(a.h, b.h) < H * .66 || Math.abs((a.y0 + a.y1) - (b.y0 + b.y1)) / 2 > H * .3) continue; par[root(j)] = root(i); } }
   const M = new Map(); K.forEach((c, i) => { const r = root(i); if (!M.has(r)) M.set(r, []); M.get(r).push(c); });
-  const T = [...M.values()].filter(g => g.length >= 9).sort((a, b) => b.length - a.length).slice(0, 5); if (!T.length) return null;
+  const T = [...M.values()].filter(g => g.length >= 9).sort((a, b) => b.length - a.length).slice(0, 5); if (!T.length) return [];
   const HH = 40, P = 14, out = [];
-  for (const g of T) {
-    const hs = g.map(c => c.h).sort((a, b) => a - b), H = hs[hs.length >> 1], xs = g.map(c => (c.x0 + c.x1) / 2), ys = g.map(c => c.y1), k = g.length, mx = xs.reduce((a, b) => a + b) / k, my = ys.reduce((a, b) => a + b) / k;
-    let sxy = 0, sxx = 0; for (let i = 0; i < k; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; } const sl = sxx ? sxy / sxx : 0;
-    const X0 = Math.min(...g.map(c => c.x0)), X1 = Math.max(...g.map(c => c.x1)), ids = new Set(g.map(c => c.id)), gm = g.reduce((s, c) => s + c.m, 0) / k, gr = g.reduce((s, c) => s + c.r, 0) / k;
-    for (const c of C) {   // 「-」や、行の中の細い字・点
-      if (ids.has(c.id) || c.x1 < X0 - H || c.x0 > X1 + H || c.a < 4 || c.h > H * 1.25 || c.w > H * 1.6) continue; const cy = (c.y0 + c.y1) / 2, base = my + sl * ((c.x0 + c.x1) / 2 - mx);
-      if (cy < base - H * 1.05 || cy > base + H * .1 || c.m > (gm + gr) / 2) continue; if (halo(c)[0] >= .6) ids.add(c.id); }
-    const s = HH / H, ow = Math.min(2200, Math.round((X1 - X0 + 1 + H) * s) + P * 2), oh = HH + P * 2, o = new Uint8Array(ow * oh).fill(255), at = (x, y) => { if (x < 0 || y < 0 || x >= w || y >= h) return 255; const q = y * w + x; let near = ids.has(lab[q]); if (!near) near = (x && ids.has(lab[q - 1])) || (x < w - 1 && ids.has(lab[q + 1])) || (y && ids.has(lab[q - w])) || (y < h - 1 && ids.has(lab[q + w])); if (!near) return 255; const v = (L[q] - gm) / Math.max(20, gr - gm) * 255; return v < 0 ? 0 : v > 255 ? 255 : v; };
+  for (const g0 of T) {
+    const med = a => a.sort((x, y) => x - y)[a.length >> 1], H = med(g0.map(c => c.h));
+    // 文字の間にはさまった背景（ふちに囲まれた明るい所など）を外す：高さ・下の線がそろっていない、近くの文字より色がはっきり薄い
+    const fit = L => { const k = L.length, mx = L.reduce((q, c) => q + (c.x0 + c.x1) / 2, 0) / k, my = L.reduce((q, c) => q + c.y1, 0) / k; let sxy = 0, sxx = 0; for (const c of L) { const dx = (c.x0 + c.x1) / 2 - mx; sxy += dx * (c.y1 - my); sxx += dx * dx; } return { mx, my, sl: sxx ? sxy / sxx : 0 }; };
+    const near = (c, L) => L.filter(o => Math.abs((o.x0 + o.x1) - (c.x0 + c.x1)) / 2 < H * 5), tone = (c, L) => { const N = near(c, L), m = med(N.map(o => o.m)), r = med(N.map(o => o.r)); return { m, r }; };
+    let g = g0.filter(c => c.h > H * .8 && c.h < H * 1.25); if (g.length < 8) continue;
+    for (let t = 0; t < 2; t++) { const f = fit(g), G2 = g.filter(c => Math.abs(c.y1 - (f.my + f.sl * ((c.x0 + c.x1) / 2 - f.mx))) < H * .16); if (G2.length < 8) break; g = G2; }
+    g = g.filter(c => { const t = tone(c, g); return c.m <= t.m + (t.r - t.m) * .5; }); if (g.length < 8) continue;
+    const { mx, my, sl } = fit(g), X0 = Math.min(...g.map(c => c.x0)), X1 = Math.max(...g.map(c => c.x1)), ids = new Map(g.map(c => [c.id, c]));
+    for (const c of C) {   // 「-」：横長・行の真ん中あたり・近くの文字と同じ色
+      if (ids.has(c.id) || c.x1 < X0 - H || c.x0 > X1 + H || c.h > H * .34 || c.w < c.h * 1.15 || c.w < H * .16 || c.w > H * 1.1 || c.a < 6 || c.a < c.w * c.h * .5) continue;
+      const u = (my + sl * ((c.x0 + c.x1) / 2 - mx) - (c.y0 + c.y1) / 2) / H, N = near(c, g); if (u < .28 || u > .68 || !N.length) continue;
+      if (g.some(o => c.x0 >= o.x0 && c.x1 <= o.x1)) continue;   // 文字の中（0 の穴など）
+      const t = tone(c, g); if (c.m > t.m + (t.r - t.m) * .45) continue; const q = halo(c); if (q[0] < .6) continue; c.r = q[1]; ids.set(c.id, c);
+    }
+    const s = HH / H, ow = Math.min(2200, Math.round((X1 - X0 + 1 + H) * s) + P * 2), oh = HH + P * 2, o = new Uint8Array(ow * oh).fill(255);
+    const at = (x, y) => { if (x < 0 || y < 0 || x >= w || y >= h) return 255; const q = y * w + x; const c = ids.get(lab[q]) || (x && ids.get(lab[q - 1])) || (x < w - 1 && ids.get(lab[q + 1])) || (y && ids.get(lab[q - w])) || (y < h - 1 && ids.get(lab[q + w])); if (!c) return 255; const v = (L[q] - c.m) / Math.max(20, (c.r - c.m) * .8) * 255; return v < 0 ? 0 : v > 255 ? 255 : v; };
     for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { const fx = X0 - H / 2 + (x - P) / s, fy = my + sl * (fx - mx) - H + 1 + (y - P) / s, ix = Math.floor(fx), iy = Math.floor(fy), ax = fx - ix, ay = fy - iy;
       o[y * ow + x] = (at(ix, iy) * (1 - ax) + at(ix + 1, iy) * ax) * (1 - ay) + (at(ix, iy + 1) * (1 - ax) + at(ix + 1, iy + 1) * ax) * ay; }
-    out.push({ w: ow, h: oh, d: o, px: X0, py: my });
+    out.push({ w: ow, h: oh, d: o, px: X0, py: my, x0: X0, x1: X1, H, cy: my - H / 2, n: g.length, con: med(g.map(c => c.r - c.m)) / kk });
   }
+  return out;
+}
+// 暗い文字・明るい文字の両方で行を探す。ふちのある文字は「文字」と「ふちの線」の両方が行に見える（ふちの線を読むと違う番号になる）ので、重なった行は、まわりとの明るさの差がはっきりしている方（＝文字）だけを使う
+function txClean(px, w, h) {
+  const A = txLines(px, w, h, false).concat(txLines(px, w, h, true)).sort((a, b) => b.con - a.con), out = [];
+  for (const o of A) if (!out.some(q => Math.abs(q.cy - o.cy) < Math.max(q.H, o.H) * .8 && Math.min(q.x1, o.x1) - Math.max(q.x0, o.x0) > Math.min(q.x1 - q.x0, o.x1 - o.x0) * .3)) out.push(o);
+  out.sort((a, b) => b.n - a.n).splice(5); if (!out.length) return null;
   const w2 = Math.max(...out.map(o => o.w)), h2 = out.reduce((s, o) => s + o.h + 6, 0), d = new Uint8Array(w2 * h2).fill(255); let y = 0;
   const L2 = [];
   for (const o of out) { L2.push({ y0: y, y1: y + o.h, px: o.px, py: o.py }); for (let r = 0; r < o.h; r++) d.set(o.d.subarray(r * o.w, (r + 1) * o.w), (y + r) * w2); y += o.h + 6; }
   return { w: w2, h: h2, d, lines: L2 };
 }
-// 読み方：0 映像のまま・1 暗い文字を抜き出す（白いふちの黒い文字など）・2 明るい文字を抜き出す（白抜きの文字など）。順に試し、読めた読み方があれば、しばらくそれを続ける
-const TX_WAYS = [1, 0, 1, 2];
+// 読み方：1 文字だけを抜き出して読む（柄のある背景・ふちのある文字・白い文字）・0 映像のまま読む。交互に試し、読めた読み方があれば、しばらくそれを続ける
+const TX_WAYS = [1, 1, 0];
 async function txTick() {
   const now = Date.now();
   if (!TX.w || TX.busy || IS.hold || IS.mode !== 'isbn' || !BOX || now - (IS.bcAt || 0) < 1000 || now - (TX.at || 0) < 150) return;
@@ -1601,7 +1618,7 @@ async function txTick() {
     c.width = w; c.height = h; x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, w, h);
     const way = TX.hit >= 0 && now - TX.hitAt < TX_GAP ? TX.hit : TX_WAYS[TX.k++ % TX_WAYS.length]; let src = c, cl = null;
     if (way) {
-      cl = txClean(x.getImageData(0, 0, w, h).data, w, h, way === 2);
+      cl = txClean(x.getImageData(0, 0, w, h).data, w, h);
       if (cl) { src = TX.cv2 || (TX.cv2 = document.createElement('canvas')); src.width = cl.w; src.height = cl.h; const y = src.getContext('2d'), im = y.createImageData(cl.w, cl.h); for (let i = 0, j = 0; i < cl.d.length; i++, j += 4) { im.data[j] = im.data[j + 1] = im.data[j + 2] = cl.d[i]; im.data[j + 3] = 255; } y.putImageData(im, 0, 0); }
     }
     const hit = new Map(); let seen = false;
@@ -1611,7 +1628,7 @@ async function txTick() {
       for (const b of d.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
         const g = txPick(l.text); seen = seen || g.seen;
         if (!g.isbn) continue;
-        const m = (l.bbox.y0 + l.bbox.y1) / 2, o = cl && cl.lines.find(o => m >= o.y0 && m <= o.y1), q = (l.words.find(x => /[I1L|!][S5$][B8]/i.test(x.text)) || l).bbox;
+        const m = (l.bbox.y0 + l.bbox.y1) / 2, o = cl && cl.lines.find(o => m >= o.y0 && m <= o.y1), q = (l.words.find(x => /[S5$][B8]/i.test(x.text)) || l).bbox;
         hit.set(g.isbn, o ? { x: o.px / w, y: o.py / w, way } : { x: q.x0 / w, y: (q.y0 + q.y1) / 2 / w, way });
       }
     }
