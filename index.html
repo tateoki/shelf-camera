@@ -202,6 +202,7 @@
 #keyFix input{font-size:18px;padding:10px;border-radius:8px;border:1px solid #555;background:#000;color:#fff}
 #keyFix .row{display:flex;gap:8px;justify-content:flex-end}
 #keyReset{color:var(--sub);font-size:13px;text-decoration:underline;background:none;border:none;padding:4px;margin-top:4px}
+#isbnBox.hold{border-color:#fff}
 </style>
 </head>
 <body>
@@ -1048,8 +1049,21 @@ async function isbnInit() {
 function isbnTick(t) {
   if (IS.hold || IS.busy || t - IS.lastT < 120 || !BOX || (!IS.det && !IS.zx)) return;
   IS.lastT = t; IS.busy = true;
-  isbnDecode().then(c => { if (c) onBarcode(c); }).catch(() => {}).finally(() => { IS.busy = false; });
+  isbnDecode().then(c => { if (isbnStill(c)) onBarcode(c); }).catch(() => {}).finally(() => { IS.busy = false; });
 }
+// 2026-12-31 しげお決定：バーコードは、止まったまま約0.5秒、同じ番号が読めたときだけ読み取る（動いてブレたまま読むと、違う ISBN になることがある）
+//   番号が変わった・枠の中で動いた・しばらく読めなかったら、数え直す
+const STILL_MS = 500, STILL_N = 3, STILL_GAP = 400, STILL_MOVE = 0.04;   // 止まっている時間・読めた回数・読めない間の上限・1回ごとの動きの上限（枠の幅に対する割合）
+function isbnStill(c) {
+  const now = Date.now(), s = IS.still, q = IS.pos;
+  if (!c) { if (s && now - s.last > STILL_GAP) stillEnd(); return false; }
+  if (IS.seen[c] && now - IS.seen[c] < 1500) { IS.seen[c] = now; stillEnd(); return false; }   // もう読んだバーコードが映り続けている
+  if (!s || s.c !== c || now - s.last > STILL_GAP || (q && s.q && Math.hypot(q.x - s.q.x, q.y - s.q.y) > STILL_MOVE)) { IS.still = { c, t0: now, last: now, n: 1, q }; $('isbnBox').classList.add('hold'); return false; }
+  s.last = now; s.n++; s.q = q;
+  if (now - s.t0 < STILL_MS || s.n < STILL_N) return false;
+  stillEnd(); return true;
+}
+function stillEnd() { IS.still = null; $('isbnBox').classList.remove('hold'); }
 async function isbnDecode() {
   const v = $('video'), r = screenToVideo(BOX);
   r.x = Math.max(0, r.x); r.y = Math.max(0, r.y); r.w = Math.min(r.w, v.videoWidth - r.x); r.h = Math.min(r.h, v.videoHeight - r.y);
@@ -1057,11 +1071,20 @@ async function isbnDecode() {
   const sc = Math.min(1, 900 / r.w), w = Math.round(r.w * sc), h = Math.round(r.h * sc);
   const c = IS.cv || (IS.cv = document.createElement('canvas')), x = c.getContext('2d', { willReadFrequently: true });
   c.width = w; c.height = h; x.drawImage(v, r.x, r.y, r.w, r.h, 0, 0, w, h);
-  if (IS.det) { const a = await IS.det.detect(c); return a && a[0] ? a[0].rawValue : ''; }
+  IS.pos = null;
+  if (IS.det) {
+    const a = await IS.det.detect(c); if (!a || !a[0]) return '';
+    const b = a[0].boundingBox; if (b) IS.pos = { x: (b.x + b.width / 2) / w, y: (b.y + b.height / 2) / w };
+    return a[0].rawValue;
+  }
   const d = x.getImageData(0, 0, w, h).data, lum = new Uint8ClampedArray(w * h);
   for (let i = 0, j = 0; j < lum.length; i += 4, j++) lum[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
   const Z = window.ZXing;
-  try { return IS.zx.decodeWithState(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum, w, h)))).getText(); }   // decode() だと、指定した種類（EAN-13）を忘れて全部の種類を試す
+  try {
+    const g = IS.zx.decodeWithState(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum, w, h)))), ps = (g.getResultPoints && g.getResultPoints()) || [];
+    if (ps.length > 1) IS.pos = { x: (ps[0].getX() + ps[1].getX()) / 2 / w, y: 0 };   // 読んだ高さは毎回変わるので、横の動きだけを見る
+    return g.getText();
+  }   // decode() だと、指定した種類（EAN-13）を忘れて全部の種類を試す
   catch (e) { return ''; }
 }
 function boxFlash(cls) { const b = $('isbnBox'); b.classList.remove('ok', 'ng'); void b.offsetWidth; b.classList.add(cls); clearTimeout(boxFlash.t); boxFlash.t = setTimeout(() => b.classList.remove('ok', 'ng'), 700); }
