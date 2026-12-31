@@ -242,9 +242,9 @@
 <div id="cam">
   <video id="video" playsinline muted autoplay></video>
   <div id="frame"><div class="hline" id="hTop"><span>本の上辺</span></div><div class="hline" id="hBot"><span>本の下辺</span></div></div>
-  <div id="isbnBox"><span>本の裏のバーコード（２つある場合は上段の「978」で始まる方）を読み込んでください</span></div>
+  <div id="isbnBox"><span id="isbnTip">本の裏のバーコード（２つある場合は上段の「978」で始まる方）を読み込んでください</span></div>
   <div id="bcTop"><div id="bcCount"></div><button id="bcEnd">終わる</button></div>
-  <div id="bcPanel"><div id="bcMsg">背表紙を撮った順に、バーコードを枠に入れてください</div>
+  <div id="bcPanel"><div id="bcMsg">背表紙を撮った順に、バーコードか「ISBN4-…」の文字を枠に入れてください</div>
     <div id="bcBtns"><button id="bcNone">なし（バーコードがない本）</button><button id="bcAgain" disabled>同じ本をもう1冊</button><button id="bcType">数字を入力する</button><button id="bcUndo">直前を取り消す</button></div>
     <div id="bcList"></div></div>
   <div id="isbnBtns"><button id="btnIsbnType">ISBNを文字入力する</button><button id="btnNoIsbn">ISBNが読めない場合はこちらをタップしてください</button></div>
@@ -1047,9 +1047,10 @@ async function isbnInit() {
   } catch (e) { isbnMsg(e.message + '。［数字を入れる］を使ってください', 'ng'); }
 }
 function isbnTick(t) {
+  if (BC.on) txTick();   // ［バーコードだけ読む］：印刷の「ISBN4-…」の文字も読む
   if (IS.hold || IS.busy || t - IS.lastT < 120 || !BOX || (!IS.det && !IS.zx)) return;
   IS.lastT = t; IS.busy = true;
-  isbnDecode().then(c => { if (isbnStill(c)) onBarcode(c); }).catch(() => {}).finally(() => { IS.busy = false; });
+  isbnDecode().then(c => { if (c) IS.bcAt = Date.now(); if (isbnStill(c)) onBarcode(c); }).catch(() => {}).finally(() => { IS.busy = false; });
 }
 // 2026-12-31 しげお決定：バーコードは、止まったまま約0.5秒、同じ番号が読めたときだけ読み取る（動いてブレたまま読むと、違う ISBN になることがある）
 //   番号が変わった・枠の中で動いた・しばらく読めなかったら、数え直す
@@ -1465,27 +1466,104 @@ function bcUi() {
   $('bcAgain').disabled = !BC.dup;
 }
 function bcMsg(h, cls) { const m = $('bcMsg'); m.innerHTML = h; m.className = cls || ''; }
-function bcAdd(v, how) {
+function bcAdd(v, how, v10) {
   const at = new Date(), id = 'pb_' + stamp(at) + '_' + Math.random().toString(36).slice(2, 6);
   const e = { id, v, how, at: +at, sent: false };
   BC.list.push(e); BC.q.push({ op: 'add', id, isbn: v, at: +at }); BC.dup = ''; bcSave();
   beep(true); boxFlash('ok');
   const n = BC.list.filter(x => !x.x).length;
-  bcMsg(v === 'なし' ? `${n} 冊目：なし<small>バーコードがない本として記録しました</small>` : `✓ 読めました（${n} 冊目）<small>${v}</small>`, 'ok');
+  bcMsg(v === 'なし' ? `${n} 冊目：なし<small>バーコードがない本として記録しました</small>` : `✓ 読めました（${n} 冊目）<small>${v10 ? 'ISBN' + v10 + ' → ' : ''}${v}</small>`, 'ok');
   bcUi(); bcPump();
 }
 function bcBarcode(raw) {
   const now = Date.now(), prev = IS.seen[raw] || 0; IS.seen[raw] = now;
   if (now - prev < 1500) return;   // 枠の中に映り続けている：1回と数える
-  const isbn = isbn13(raw);
+  const isbn = isbn13(raw), lastE = [...BC.list].reverse().find(x => !x.x);
+  if (isbn && lastE && lastE.v === isbn && lastE.how === 'text' && now - prev < TX_AGAIN) return;   // 文字で読んだばかりの本のバーコードが続けて映った
   if (!isbn) { beep(false); boxFlash('ng'); bcMsg('本の ISBN ではありません<small>978・979 で始まる方のバーコードを読んでください</small>', 'ng'); return; }
+  bcRead(isbn, 'read');
+}
+function bcRead(isbn, how, v10) {
   const k = BC.list.findIndex(x => !x.x && x.v === isbn);
   if (k >= 0) {
     beep(false); boxFlash('ng'); BC.dup = isbn;
     const n = BC.list.slice(0, k + 1).filter(x => !x.x).length;
     bcMsg(`読み込み済みです（${n} 冊目）<small>${isbn}　同じ本がもう1冊あるなら［同じ本をもう1冊］</small>`, 'ng'); bcUi(); return;
   }
-  bcAdd(isbn, 'read');
+  bcAdd(isbn, how, v10);
+}
+// 2026-12-31 しげお決定：印刷の「ISBN4-xx-xxxxxx-x」（10桁。ハイフンあり・なし、最後の X）も文字で読み、13桁にして記録する（［バーコードだけ読む］だけ）
+//   ・文字の読み取りはスマホの中だけで動く無料の部品（ocr/ の tesseract.js。写真はどこにも送らない・料金なし）
+//   ・「ISBN」の後ろの10桁だけを見る。最後の桁の計算が合わないものは使わない
+//   ・バーコードと同じく、約0.5秒止まって、続けて同じ番号が読めたときだけ記録する。違う ISBN が2つ見えるときは記録しない
+//   ・バーコードが見えている間は文字を読まない（バーコードの方が確か）
+const TX = { w: null, st: '', busy: false, still: null, bad: 0, cv: null }, TX_AGAIN = 5000, TX_GAP = 2000;
+function txTip(m) { const el = $('isbnTip'); if (el.textContent !== m) el.textContent = m; }
+const TX_TIP = 'バーコード（「978」で始まる方）か、「ISBN4-…」の文字を枠に入れてください';
+async function txInit() {
+  if (TX.st === 'load' || TX.w) return;
+  TX.st = 'load'; txTip('バーコードを枠に入れてください（「ISBN4-…」の文字の読み取りは準備中です）');
+  try {
+    if (!window.Tesseract) await new Promise((ok, ng) => { const el = document.createElement('script'); el.src = 'ocr/tesseract.min.js?v=7.0.0'; el.onload = ok; el.onerror = () => ng(new Error('load')); document.head.appendChild(el); });
+    const u = f => new URL('ocr/' + f, location.href).href;
+    const w = await Tesseract.createWorker('eng', 1, { workerPath: u('worker.min.js'), corePath: u('tesseract-core-simd-lstm.wasm.js'), langPath: u('').replace(/\/$/, ''), gzip: true });
+    await w.setParameters({ tessedit_pageseg_mode: '11' });
+    TX.w = w; TX.st = 'ok'; txTip(TX_TIP);
+  } catch (e) { TX.st = 'ng'; txTip('バーコードを枠に入れてください（文字は読めない状態です。［数字を入力する］を使ってください）'); setTimeout(txInit, 20000); }
+}
+// 1行の文字から ISBN（10桁）を探す：{ isbn: 10桁（なければ空）, seen: 「ISBN」の文字はあった }
+function txPick(line) {
+  const s = String(line || '').toUpperCase().replace(/[‐‑‒–—−ー~_]/g, '-'), re = /[I1L|!][S5$][B8][NM](?:[- ]?1[0O] ?[:;])?[^0-9A-Z]{0,3}/g, D = { O: '0', Q: '0', D: '0', I: '1', L: '1', '|': '1' };
+  let m, seen = false;
+  while ((m = re.exec(s))) {
+    seen = true;
+    let d = '', i = re.lastIndex, sep = 0;
+    for (; i < s.length && d.length < 10; i++) {
+      const c = D[s[i]] || s[i];
+      if (/\d/.test(c) || (c === 'X' && d.length === 9)) { d += c; sep = 0; }
+      else if (/[-. ]/.test(c) && ++sep <= 2) continue;
+      else break;
+    }
+    if (d.length < 10 || /\d/.test(s[i] || '') || /^97[89]/.test(d)) continue;   // 11桁以上・978 で始まる13桁は使わない
+    if (isbn13(d)) return { isbn: d, seen };
+  }
+  return { isbn: '', seen };
+}
+function txEnd() { if (TX.still) { TX.still = null; if (!IS.still) $('isbnBox').classList.remove('hold'); } }
+async function txTick() {
+  const now = Date.now();
+  if (!TX.w || TX.busy || !BOX || now - (IS.bcAt || 0) < 1000 || now - (TX.at || 0) < 150) return;
+  const v = $('video'), r = screenToVideo(BOX);
+  r.x = Math.max(0, r.x); r.y = Math.max(0, r.y); r.w = Math.min(r.w, v.videoWidth - r.x); r.h = Math.min(r.h, v.videoHeight - r.y);
+  if (r.w < 20 || r.h < 20) return;
+  TX.busy = true;
+  try {
+    const sc = Math.min(1, 1200 / r.w), w = Math.round(r.w * sc), h = Math.round(r.h * sc), c = TX.cv || (TX.cv = document.createElement('canvas'));
+    c.width = w; c.height = h; c.getContext('2d').drawImage(v, r.x, r.y, r.w, r.h, 0, 0, w, h);
+    const d = (await TX.w.recognize(c, {}, { text: false, blocks: true })).data, hit = new Map(); let seen = false;
+    for (const b of d.blocks || []) for (const p of b.paragraphs) for (const l of p.lines) {
+      const g = txPick(l.text); seen = seen || g.seen;
+      if (g.isbn) { const q = (l.words.find(x => /[I1L|!][S5$][B8]/i.test(x.text)) || l).bbox; hit.set(g.isbn, { x: q.x0 / w, y: (q.y0 + q.y1) / 2 / w }); }
+    }
+    if (BC.on && Date.now() - (IS.bcAt || 0) >= 1000) txSeen(hit, seen, now);
+  } catch (e) {} finally { TX.busy = false; TX.at = Date.now(); }
+}
+function txSeen(hit, seen, now) {   // now：写した時刻
+  const s = TX.still;
+  if (hit.size !== 1) {
+    if (s && now - s.last > TX_GAP) txEnd();
+    if (hit.size > 1) { txEnd(); txTip('ISBN が2つ見えています。読む方だけを枠に入れてください'); TX.bad = 0; }
+    else if (seen) { if (++TX.bad >= 4) txTip('「ISBN」の文字は見えています。ピントが合う所まで近づけて、止めてください'); }
+    else { TX.bad = 0; txTip(TX_TIP); }
+    return;
+  }
+  const [v10, q] = [...hit][0], isbn = isbn13(v10);
+  TX.bad = 0; txTip(TX_TIP);
+  if (IS.seen[isbn] && now - IS.seen[isbn] < TX_AGAIN) { IS.seen[isbn] = Date.now(); txEnd(); return; }   // もう読んだ本が映り続けている
+  if (!s || s.v !== v10 || now - s.last > TX_GAP || Math.hypot(q.x - s.q.x, q.y - s.q.y) > STILL_MOVE) { TX.still = { v: v10, t0: now, last: now, n: 1, q }; $('isbnBox').classList.add('hold'); return; }
+  s.last = now; s.n++; s.q = q;
+  if (now - s.t0 < STILL_MS || s.n < 2) return;
+  txEnd(); IS.seen[isbn] = Date.now(); bcRead(isbn, 'text', v10);
 }
 async function bcPump() {
   if (BC.sending || !BC.q.length) { bcUi(); return; }
@@ -1544,7 +1622,7 @@ $('btnBc').onclick = async () => {
   bcLoad(); BC.on = true;
   document.body.classList.add('bconly');
   $('start').style.display = 'none'; $('cam').style.display = 'block';
-  FLOW = 'admin'; setMode('isbn'); layout(); bcUi(); bcPump();
+  FLOW = 'admin'; setMode('isbn'); layout(); bcUi(); bcPump(); txInit();
   requestAnimationFrame(loop);
 };
 resumeUnsent();
